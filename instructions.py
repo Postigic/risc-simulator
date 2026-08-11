@@ -35,6 +35,7 @@ TYPES = {
     "BNE": "I",
     "JAL": "J",
     "JR": "R",
+    "ERET": "R",
     "HALT": "R"
 }
 
@@ -78,6 +79,7 @@ FUNCTS = {
     "NOR": 0x27,
     "SLT": 0x2A,
     "SLTU": 0x2B,
+    "ERET": 0x3E,
     "HALT": 0x3F
 }
 
@@ -88,7 +90,7 @@ def encode_r(opcode, rs, rt, rd, shamt=0, funct=0):
     return (opcode << 26) | (rs << 21) | (rt << 16) | (rd << 11) | (shamt << 6) | funct
 
 def encode_i(opcode, rs, rt, imm):
-    return (opcode << 26) | (rs << 21) | (rt << 16) | imm
+    return (opcode << 26) | (rs << 21) | (rt << 16) | (imm & 0xFFFF)
 
 def encode_j(opcode, addr):
     return (opcode << 26) | addr

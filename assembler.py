@@ -54,7 +54,7 @@ def second_pass(lines: list, labels: dict) -> list:
             opcode = OPCODES[operation]
 
         if instr_type == "R":
-            if operation == "HALT":
+            if operation in ("ERET", "HALT"):
                 program.append(encode_r(opcode, 0, 0, 0, 0, funct))
             elif operation == "JR":
                 rs = extract_register(tokens[1])

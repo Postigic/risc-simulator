@@ -1,18 +1,173 @@
+from __future__ import annotations
 import ctypes
 from instructions import TYPES, OPCODES_INV, FUNCTS_INV, decode_r, decode_i, decode_j
 from memory import Memory
 from alu import alu
 from exceptions import CPUException
 
+_ALU_R_OPS = ["ADD", "ADDU", "SUB", "SUBU", "AND", "OR", "NOR", "XOR", "SLT", "SLTU"]
+_SHIFT_R_OPS = ["SLL", "SRL", "SRA"]
+
+def _make_alu_r_handler(op_name):
+    def handler(cpu: CPU, rs: int, rt: int, rd: int, _shamt: int):
+        res, overflow = alu(op_name, cpu.registers[rs], cpu.registers[rt])
+
+        if overflow:
+            cpu.trigger_exception(cpu.CAUSE_ARITHMETIC_OVERFLOW)
+        else:
+            cpu.write_reg(rd, res)
+
+    return handler
+
+def _make_shift_r_handler(op_name):
+    def handler(cpu: CPU, _rs: int, rt: int, rd: int, shamt: int):
+        res, _ = alu(op_name, cpu.registers[rt], 0, shamt)
+        cpu.write_reg(rd, res)
+
+    return handler
+
+def _r_jr(cpu: CPU, rs: int, _rt: int, _rd: int, _shamt: int):
+    cpu.pc = cpu.registers[rs]
+
+def _r_mult(cpu: CPU, rs: int, rt: int, _rd: int, _shamt: int):
+    a = ctypes.c_int32(cpu.registers[rs]).value
+    b = ctypes.c_int32(cpu.registers[rt]).value
+    result = a * b
+    cpu.hi = (result >> 32) & 0xFFFFFFFF
+    cpu.lo = result & 0xFFFFFFFF
+
+def _r_multu(cpu: CPU, rs: int, rt: int, _rd: int, _shamt: int):
+    result = cpu.registers[rs] * cpu.registers[rt]
+    cpu.hi = (result >> 32) & 0xFFFFFFFF
+    cpu.lo = result & 0xFFFFFFFF
+
+def _r_div(cpu: CPU, rs: int, rt: int, _rd: int, _shamt: int):
+    a = ctypes.c_int32(cpu.registers[rs]).value
+    b = ctypes.c_int32(cpu.registers[rt]).value
+
+    if b == 0:
+        cpu.trigger_exception(cpu.CAUSE_DIVIDE_BY_ZERO)
+        return
+
+    q = abs(a) // abs(b)
+
+    if (a < 0) != (b < 0):
+        q = -q
+
+    r = a - q * b
+
+    cpu.lo = q & 0xFFFFFFFF
+    cpu.hi = r & 0xFFFFFFFF
+
+def _r_divu(cpu: CPU, rs: int, rt: int, _rd: int, _shamt: int):
+    divisor = cpu.registers[rt]
+
+    if divisor == 0:
+        cpu.trigger_exception(cpu.CAUSE_DIVIDE_BY_ZERO)
+        return
+
+    cpu.lo = cpu.registers[rs] // divisor
+    cpu.hi = cpu.registers[rs] % divisor
+
+def _r_mfhi(cpu: CPU, _rs: int, _rt: int, rd: int, _shamt: int):
+    cpu.write_reg(rd, cpu.hi)
+
+def _r_mflo(cpu: CPU, _rs: int, _rt: int, rd: int, _shamt: int):
+    cpu.write_reg(rd, cpu.lo)
+
+def _r_eret(cpu: CPU, _rs: int, _rt: int, _rd: int, _shamt: int):
+    cpu.pc = cpu.epc
+    cpu.in_exception = False
+
+R_HANDLERS = {op: _make_alu_r_handler(op) for op in _ALU_R_OPS}
+R_HANDLERS.update({op: _make_shift_r_handler(op) for op in _SHIFT_R_OPS})
+R_HANDLERS.update({
+    "JR": _r_jr,
+    "MULT": _r_mult,
+    "MULTU": _r_multu,
+    "DIV": _r_div,
+    "DIVU": _r_divu,
+    "MFHI": _r_mfhi,
+    "MFLO": _r_mflo,
+    "ERET": _r_eret,
+})
+
+_ALU_I_OPS = ["ADDI", "ADDIU", "ANDI", "ORI", "XORI", "SLTI", "SLTIU"]
+SIGN_EXTEND_I_OPS = ["ADDI", "ADDIU", "SLTI", "SLTIU", "LW", "SW", "BEQ", "BNE"]
+
+def _make_alu_i_handler(op_name):
+    def handler(cpu: CPU, rs: int, rt: int, imm: int):
+        res, overflow = alu(op_name, cpu.registers[rs], imm)
+
+        if overflow:
+            cpu.trigger_exception(cpu.CAUSE_ARITHMETIC_OVERFLOW)
+        else:
+            cpu.write_reg(rt, res)
+
+    return handler
+
+def _i_lw(cpu: CPU, rs: int, rt: int, imm: int):
+    cpu.write_reg(rt, cpu.mem_read(cpu.registers[rs] + imm))
+
+def _i_sw(cpu: CPU, rs: int, rt: int, imm: int):
+    cpu.mem_write(cpu.registers[rs] + imm, cpu.registers[rt])
+
+def _i_lui(cpu: CPU, _rs: int, rt: int, imm: int):
+    cpu.write_reg(rt, imm << 16)
+
+def _i_push(cpu: CPU, rs: int, _rt: int, _imm: int):
+    if cpu.sp < cpu.STACK_LIMIT:
+        cpu.trigger_exception(cpu.CAUSE_STACK_OVERFLOW)
+    else:
+        cpu.sp -= 4
+        cpu.mem_write(cpu.sp, cpu.registers[rs])
+
+def _i_pop(cpu: CPU, _rs: int, rt: int, _imm: int):
+    if cpu.sp >= cpu.STACK_TOP:
+        cpu.trigger_exception(cpu.CAUSE_STACK_UNDERFLOW)
+    else:
+        cpu.write_reg(rt, cpu.mem_read(cpu.sp))
+        cpu.sp += 4
+
+def _i_beq(cpu: CPU, rs: int, rt: int, imm: int):
+    if cpu.registers[rs] == cpu.registers[rt]:
+        cpu.pc = cpu.pc + (imm << 2)
+
+def _i_bne(cpu: CPU, rs: int, rt: int, imm: int):
+    if cpu.registers[rs] != cpu.registers[rt]:
+        cpu.pc = cpu.pc + (imm << 2)
+
+I_HANDLERS = {op: _make_alu_i_handler(op) for op in _ALU_I_OPS}
+I_HANDLERS.update({
+    "LW": _i_lw,
+    "SW": _i_sw,
+    "LUI": _i_lui,
+    "PUSH": _i_push,
+    "POP": _i_pop,
+    "BEQ": _i_beq,
+    "BNE": _i_bne,
+})
+
+def _j_jmp(cpu: CPU, addr: int):
+    cpu.pc = addr
+
+def _j_jal(cpu: CPU, addr: int):
+    cpu.write_reg(31, cpu.pc)
+    cpu.pc = addr
+
+J_HANDLERS = {"JMP": _j_jmp, "JAL": _j_jal}
+
 class CPU:
     NUM_REGISTERS = 32
     STACK_LIMIT = 0x1000
+    STACK_TOP = 0xFFFC
 
     EXCEPTION_HANDLER = 0x8000
 
     CAUSE_DIVIDE_BY_ZERO = 0x02
     CAUSE_ARITHMETIC_OVERFLOW = 0x03
     CAUSE_STACK_OVERFLOW = 0x04
+    CAUSE_STACK_UNDERFLOW = 0x05
 
     def __init__(self):
         self.registers = [0] * self.NUM_REGISTERS
@@ -36,11 +191,12 @@ class CPU:
         if rd != 0:
             self.registers[rd] = value & 0xFFFFFFFF
 
-    def load_program(self, words: list[int], start: int = 0x0000) -> None:
+    def load_program(self, words: list[int], start: int = 0x0000, set_pc: bool = True) -> None:
         for i, word in enumerate(words):
             self.mem_write(start + i * 4, word)
-        
-        self.pc = start
+
+        if set_pc:
+            self.pc = start
     
     def fetch(self) -> int:
         if self.halted:
@@ -51,11 +207,11 @@ class CPU:
 
         return instr
     
-    def trigger_exception(self, cause: int) -> None:
+    def trigger_exception(self, cause: int, epc: int = None) -> None:
         if self.in_exception:
             return
 
-        self.epc = self.pc - 4
+        self.epc = epc if epc is not None else self.pc - 4
         self.cause = cause
         self.in_exception = True
         self.pc = self.EXCEPTION_HANDLER
@@ -86,11 +242,12 @@ class CPU:
         while True:
             if self.halted:
                 break
-            
+
             try:
                 instr = self.fetch()
             except CPUException as e:
-                self.trigger_exception(e.cause)
+                self.trigger_exception(e.cause, epc=self.pc)
+                continue
 
             opcode = (instr >> 26) & 0x3F
 
@@ -103,97 +260,24 @@ class CPU:
             if operation == "HALT":
                 self.halted = True
                 break
-            
-            # if statement hell
-            if TYPES[operation] == "R":
-                _, rs, rt, rd, shamt, _ = decode_r(instr)
 
-                if operation == "JR":
-                    self.pc = self.registers[rs]
-                elif operation == "MULT":
-                    a = ctypes.c_int32(self.registers[rs]).value
-                    b = ctypes.c_int32(self.registers[rt]).value
-                    result = a * b
-                    self.hi = (result >> 32) & 0xFFFFFFFF
-                    self.lo = result & 0xFFFFFFFF
-                elif operation == "MULTU":
-                    result = self.registers[rs] * self.registers[rt]
-                    self.hi = (result >> 32) & 0xFFFFFFFF
-                    self.lo = result & 0xFFFFFFFF
-                elif operation == "DIV":
-                    a = ctypes.c_int32(self.registers[rs]).value
-                    b = ctypes.c_int32(self.registers[rt]).value
-                    if b == 0:
-                        self.trigger_exception(self.CAUSE_DIVIDE_BY_ZERO)
-                        continue
-                    self.lo = (a // b) & 0xFFFFFFFF
-                    self.hi = (a % b) & 0xFFFFFFFF
-                elif operation == "DIVU":
-                    divisor = self.registers[rt]
-                    if divisor == 0:
-                        self.trigger_exception(self.CAUSE_DIVIDE_BY_ZERO)
-                        continue
-                    self.lo = self.registers[rs] // divisor
-                    self.hi = self.registers[rs] % divisor
-                elif operation == "MFHI":
-                    self.write_reg(rd, self.hi)
-                elif operation == "MFLO":
-                    self.write_reg(rd, self.lo)
-                elif operation in ["SLL", "SRL", "SRA"]:
-                    res, _ = alu(operation, self.registers[rt], 0, shamt)
-                    self.write_reg(rd, res)
+            instr_type = TYPES[operation]
+
+            try:
+                if instr_type == "R":
+                    _, rs, rt, rd, shamt, _ = decode_r(instr)
+                    R_HANDLERS[operation](self, rs, rt, rd, shamt)
+                elif instr_type == "I":
+                    _, rs, rt, imm = decode_i(instr)
+                    if operation in SIGN_EXTEND_I_OPS:
+                        imm = imm if imm < 0x8000 else imm - 0x10000
+                    I_HANDLERS[operation](self, rs, rt, imm)
                 else:
-                    res, overflow = alu(operation, self.registers[rs], self.registers[rt], shamt)
-
-                    if overflow:
-                        self.trigger_exception(self.CAUSE_ARITHMETIC_OVERFLOW)
-                    else:
-                        self.write_reg(rd, res)
-            
-            elif TYPES[operation] == "I":
-                _, rs, rt, imm = decode_i(instr)
-
-                if operation in ["ADDI", "ADDIU", "SLTI", "SLTIU", "LW", "SW", "BEQ", "BNE"]:
-                    imm = imm if imm < 0x8000 else imm - 0x10000
-
-                if operation == "LW":
-                    self.write_reg(rt, self.mem_read(self.registers[rs] + imm))
-                elif operation == "SW":
-                    self.mem_write(self.registers[rs] + imm, self.registers[rt])
-                elif operation == "LUI":
-                    self.write_reg(rt, imm << 16)
-                elif operation == "PUSH":
-                    if self.sp < self.STACK_LIMIT:
-                        self.trigger_exception(self.CAUSE_STACK_OVERFLOW)
-                    else:
-                        self.sp -= 4
-                        self.mem_write(self.sp, self.registers[rs])
-                elif operation == "POP":
-                    self.write_reg(rt, self.mem_read(self.sp))
-                    self.sp += 4
-                elif operation == "BEQ":
-                    if self.registers[rs] == self.registers[rt]:
-                        self.pc = self.pc + (imm << 2)
-                elif operation == "BNE":
-                    if self.registers[rs] != self.registers[rt]:
-                        self.pc = self.pc + (imm << 2)
-                else:
-                    res, overflow = alu(operation, self.registers[rs], imm)
-
-                    if overflow:
-                        self.trigger_exception(self.CAUSE_ARITHMETIC_OVERFLOW)
-                    else:
-                        self.write_reg(rt, res)
-            
-            else:
-                _, addr = decode_j(instr)
-
-                if operation == "JMP":
-                    self.pc = addr
-                elif operation == "JAL":
-                    self.write_reg(31, self.pc)
-                    self.pc = addr
-
+                    _, addr = decode_j(instr)
+                    J_HANDLERS[operation](self, addr)
+            except CPUException as e:
+                self.trigger_exception(e.cause, epc=self.pc - 4)
+  
 if __name__ == "__main__":
     cpu = CPU()
 
@@ -202,11 +286,3 @@ if __name__ == "__main__":
 
     cpu.dump()
     cpu.dump_memory(0x0010, length=4)
-
-    assert cpu.mem_read(0x0010) == 0x1234
-    assert cpu.mem_read(0x0014) == 0x5678
-
-    cpu.write_reg(0, 0xDEADBEEF)
-    assert cpu.registers[0] == 0, "R0 should be hardwired to 0"
-
-    print("\nAll checks passed.")

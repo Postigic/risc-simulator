@@ -96,6 +96,7 @@ ORI  R1, R1, 0xEF12 ; R1 = 0xABCDEF12
 | `0x03` | `CAUSE_ARITHMETIC_OVERFLOW` | `ADD`/`ADDI`/`SUB` trap on signed overflow |
 | `0x04` | `CAUSE_STACK_OVERFLOW` | `PUSH` when `SP < STACK_LIMIT` |
 | `0x05` | `CAUSE_STACK_UNDERFLOW` | `POP` when `SP >= STACK_TOP` |
+| `0x06` | `CAUSE_OUT_OF_BOUNDS` | Address outside `0x0000`–`0xFFFF`, on `LW`/`SW` |
 
 Each instruction handler triggers at most one exception; there is no priority ordering between causes.
 
@@ -106,7 +107,7 @@ Each instruction handler triggers at most one exception; there is no priority or
 | 1 | `EPC` set to the faulting instruction's address |
 | 2 | `CAUSE` set to the cause code |
 | 3 | `PC` set to `0x8000` |
-| 4 | If the word at `0x8000` is `0x00000000`, treated as unhandled: cause + `EPC` logged, CPU halts |
+| 4 | If no handler has been installed at `0x8000` (via `load_program`), treated as unhandled: cause + `EPC` logged, CPU halts |
 
 **`EPC` value by fault type:**
 

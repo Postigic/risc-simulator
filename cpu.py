@@ -116,7 +116,7 @@ def _i_lui(cpu: CPU, _rs: int, rt: int, imm: int):
     cpu.write_reg(rt, imm << 16)
 
 def _i_push(cpu: CPU, rs: int, _rt: int, _imm: int):
-    if cpu.sp < cpu.STACK_LIMIT:
+    if cpu.sp - 4 < cpu.STACK_LIMIT:
         cpu.trigger_exception(cpu.CAUSE_STACK_OVERFLOW)
     else:
         cpu.sp -= 4
@@ -180,6 +180,7 @@ class CPU:
         self.cause = 0
         self.in_exception = False
         self.halted = False
+        self.handler_installed = False
     
     def mem_read(self, addr: int) -> int:
         return self.mem.read(addr)
@@ -194,6 +195,9 @@ class CPU:
     def load_program(self, words: list[int], start: int = 0x0000, set_pc: bool = True) -> None:
         for i, word in enumerate(words):
             self.mem_write(start + i * 4, word)
+
+        if start == self.EXCEPTION_HANDLER and words:
+            self.handler_installed = True
 
         if set_pc:
             self.pc = start
@@ -216,7 +220,7 @@ class CPU:
         self.in_exception = True
         self.pc = self.EXCEPTION_HANDLER
 
-        if self.mem_read(self.EXCEPTION_HANDLER) == 0:
+        if not self.handler_installed:
             print(f"Unhandled exception: cause={cause:#04x} epc={self.epc:#010x}")
             self.halted = True
 

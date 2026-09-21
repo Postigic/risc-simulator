@@ -4,12 +4,14 @@ class Memory:
     SIZE = 65536
 
     CAUSE_UNALIGNED_ACCESS = 0x01
+    CAUSE_OUT_OF_BOUNDS = 0x06
 
     def __init__(self):
         self._data = [0] * (self.SIZE // 4)
 
     def _check(self, addr: int) -> int:
-        addr &= 0xFFFF
+        if not (0 <= addr <= 0xFFFF):
+            raise CPUException(self.CAUSE_OUT_OF_BOUNDS)
 
         if addr % 4 != 0:
             raise CPUException(self.CAUSE_UNALIGNED_ACCESS)
